@@ -141,8 +141,8 @@ HBM = [
 MACRO = [
     Spec("US10Y", "美债10年", "macro", "us_cash", "171.US10Y", None, extra={"yield": True}),
     Spec("US30Y", "美债30年", "macro", "us_cash", "171.US30Y", None, extra={"yield": True}),
-    Spec("DXY", "美元指数", "macro", "us_fut", "100.UDI", "DINIW", "fx"),
-    Spec("USDCNY", "美元兑人民币", "macro", "cn", "133.USDCNH", "USDCNY", "fx"),
+    Spec("DXY", "美元指数", "macro", "us_fut", "100.UDI", "DINIW", "fx", extra={"fx": True}),
+    Spec("USDCNY", "美元兑人民币", "macro", "cn", "133.USDCNH", "USDCNY", "fx", extra={"fx": True}),
     Spec("VIX", "VIX", "macro", "us_cash", None, "b_VIX", "b", "sina"),
     Spec(
         "GOLD",
@@ -152,6 +152,7 @@ MACRO = [
         "101.GC00Y",
         "hf_GC",
         "hf",
+        "sina",
         extra={"change_basis": "昨结", "root": "GC", "fut_board": "COMEX"},
     ),
     Spec(
@@ -162,6 +163,7 @@ MACRO = [
         "102.CL00Y",
         "hf_CL",
         "hf",
+        "sina",
         extra={"change_basis": "昨结", "root": "CL", "fut_board": "NYMEX"},
     ),
     Spec(
@@ -172,6 +174,7 @@ MACRO = [
         "112.B00Y",
         "hf_OIL",
         "hf",
+        "sina",
         extra={"change_basis": "昨结", "root": "B", "fut_board": "IPE"},
     ),
 ]
@@ -253,6 +256,8 @@ def _session_of(spec: Spec, now: datetime) -> str:
         return us_equity_session(now)
     if spec.extra.get("yield"):
         return "closed"
+    if spec.extra.get("fx"):
+        return "open" if now.astimezone(ET).weekday() < 5 else "closed"
     return "open" if is_open(spec.market, now) else "closed"
 
 
@@ -367,9 +372,8 @@ def make_quote(
         q["flag"] = spec.extra["flag"]
     if spec.extra.get("kind"):
         q["kind"] = spec.extra["kind"]
-    basis = change_basis or spec.extra.get("change_basis")
-    if basis:
-        q["change_basis"] = basis
+    if change_basis:
+        q["change_basis"] = change_basis
     if spec.extra.get("yield"):
         q["unit"] = "%"
         if quote_kind == "live":
@@ -809,7 +813,12 @@ def _apply_or_miss(
         quote_kind=rec.get("quote_kind"),
         feed_name=rec.get("name"),
         contract_month=month,
-        change_basis=rec.get("change_basis"),
+        change_basis=rec.get("change_basis")
+        or (
+            spec.extra.get("change_basis")
+            if source == "sina" and spec.sina_kind == "hf"
+            else None
+        ),
     )
     if rec.get("note"):
         q["note"] = rec["note"]
