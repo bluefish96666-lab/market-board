@@ -25,6 +25,6 @@ docker compose up --build
 
 ## 数据
 
-优先东方财富 `push2` / `push2delay` 与新浪 `hq.sinajs.cn`。单只失败显示「未取到」，不编价格。内存缓存 20 秒，HTTP 超时 8 秒。
+优先东方财富 `push2` / `push2delay` 与新浪 `hq.sinajs.cn`。期货主连月份来自东财 futsse 公开列表，取不到就不写月份。单只失败显示「未取到」，不编价格。内存缓存 20 秒，HTTP 超时 8 秒。
 
 涨跌颜色按内地惯例：红涨绿跌。

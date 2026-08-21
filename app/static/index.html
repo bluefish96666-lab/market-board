@@ -15,7 +15,6 @@
       --green: #3d9a6e;
       --gold: #d4a24a;
       --paper: #cfc6ae;
-      --alert: #c94a3a;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -50,6 +49,7 @@
     .n {
       color: var(--mute); font-size: 12px; letter-spacing: 0.08em;
       display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+      flex-wrap: wrap;
     }
     .v {
       font-family: ui-monospace, "SF Mono", Consolas, monospace;
@@ -68,11 +68,18 @@
       padding: 0 5px; color: var(--gold);
       font-family: ui-monospace, Consolas, monospace; white-space: nowrap;
     }
-    .tag.alert { color: var(--alert); border-color: #5a2e28; }
-    .tag.mute { color: var(--mute); }
+    .tag.mute { color: var(--mute); border-color: #3a372e; }
+    .when {
+      color: var(--mute); font-size: 11px; margin-top: 4px;
+      font-family: ui-monospace, Consolas, monospace;
+    }
     .cols { display: grid; grid-template-columns: 1.25fr 0.85fr 0.9fr; gap: 14px; }
     section { background: var(--bg-2); border: 1px solid var(--line); min-height: 280px; }
     section h2 { margin: 0; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    .subhead {
+      margin: 0; padding: 10px 14px 4px; font-size: 11px; letter-spacing: 0.18em;
+      color: var(--mute); border-top: 1px solid var(--line);
+    }
     .row {
       display: grid; grid-template-columns: 1fr 96px 78px; gap: 8px;
       padding: 10px 14px; border-bottom: 1px solid #24221c; align-items: start;
@@ -109,7 +116,12 @@
   <div class="indices" id="indices"></div>
   <div class="cols" style="margin-top:8px">
     <section><h2>A 股观察池</h2><div id="watch_cn"></div></section>
-    <section><h2>美股 AI</h2><div id="watch_us"></div></section>
+    <section>
+      <h2>美股 AI</h2>
+      <div id="watch_us"></div>
+      <h3 class="subhead">HBM</h3>
+      <div id="hbm"></div>
+    </section>
     <section><h2>宏观</h2><div id="macro"></div></section>
   </div>
   <footer>
@@ -131,35 +143,90 @@
     const fmt = (n) => {
       if (n == null || Number.isNaN(Number(n))) return MISSING;
       const x = Number(n);
-      const d = Math.abs(x) >= 1000 ? 2 : 2;
+      const abs = Math.abs(x);
+      const d = abs >= 1000 && Math.abs(x - Math.round(x)) < 1e-6 ? 0 : 2;
       return x.toLocaleString("zh-CN", { minimumFractionDigits: d, maximumFractionDigits: d });
     };
+    const fmtAmount = (n) => {
+      if (n == null || Number.isNaN(Number(n))) return MISSING;
+      const x = Number(n);
+      if (x >= 1e12) return (x / 1e12).toFixed(2) + "万亿";
+      if (x >= 1e8) return (x / 1e8).toFixed(2) + "亿";
+      return fmt(x);
+    };
+    function sessionTag(q) {
+      if (q.session === "premarket") return '<span class="tag">盘前</span>';
+      if (q.session === "afterhours") return '<span class="tag">盘后</span>';
+      return "";
+    }
     function tags(q) {
       const bits = [];
-      const flag = q.flag || q.tag;
-      if (flag) {
-        const alert = flag === "警报";
-        bits.push('<span class="tag' + (alert ? " alert" : "") + '">' + flag + "</span>");
+      if (q.ex_div) bits.push('<span class="tag mute">' + q.ex_div + "</span>");
+      if (q.flag && q.flag !== q.status) {
+        bits.push('<span class="tag">' + q.flag + "</span>");
       }
-      if (q.session === "closed" && q.last != null) bits.push('<span class="tag mute">休市</span>');
-      if (q.stale) bits.push('<span class="tag mute">缓存</span>');
+      if (q.quote_kind_label) bits.push('<span class="tag mute">' + q.quote_kind_label + "</span>");
+      if (q.status_label) bits.push('<span class="tag mute">' + q.status_label + "</span>");
+      const sess = sessionTag(q);
+      if (sess) bits.push(sess);
+      if (q.session === "closed" && q.last != null && !q.quote_kind) {
+        bits.push('<span class="tag mute">休市</span>');
+      }
+      if (q.stale && q.cache_age_s != null && !q.overnight) {
+        bits.push('<span class="tag mute">缓存</span>');
+      }
       return bits.join(" ");
     }
+    function whenLine(q) {
+      if (q.time_label) return '<div class="when">' + q.time_label + "</div>";
+      if (q.overnight && q.time) {
+        const hm = String(q.time).slice(11, 16) || String(q.time);
+        return '<div class="when">数据 ' + hm + " · 隔夜</div>";
+      }
+      return "";
+    }
+    function chgText(q, miss) {
+      if (miss) return "";
+      let t = pct(q.change_pct);
+      if (q.change_basis === "昨结" && t) t += " · vs 昨结";
+      return t;
+    }
+    function valueText(q, miss) {
+      if (q.kind === "breadth") {
+        if (q.up == null || q.down == null) return MISSING;
+        const flat = q.flat != null ? " 平" + q.flat : "";
+        return "涨" + q.up + " 跌" + q.down + flat;
+      }
+      if (miss) return MISSING;
+      if (q.kind === "amount") return fmtAmount(q.last);
+      return fmt(q.last);
+    }
+    function isMiss(q) {
+      if (q.kind === "breadth") return q.up == null || q.down == null || q.error;
+      return q.error || q.last == null;
+    }
     function card(q) {
-      const miss = q.error || q.last == null;
-      const c = miss ? "miss" : cls(q.change_pct);
+      const miss = isMiss(q);
+      const c = q.kind === "breadth" ? "flat" : (miss ? "miss" : cls(q.change_pct));
+      const extra = [q.contract_label, q.kind === "amount" ? "" : null].filter(Boolean).join(" ");
       return '<div class="idx"><div class="n"><span>' + (q.name || q.id) + "</span>" + tags(q) +
-        '</div><div class="v ' + c + '">' + (miss ? MISSING : fmt(q.last)) +
-        '</div><div class="chg ' + c + '">' + (miss ? "" : pct(q.change_pct)) + "</div></div>";
+        '</div><div class="v ' + c + '">' + valueText(q, miss) +
+        '</div><div class="chg ' + c + '">' + chgText(q, miss) + "</div>" +
+        (extra ? '<div class="when">' + extra + "</div>" : "") +
+        whenLine(q) + "</div>";
     }
     function row(q, sub) {
-      const miss = q.error || q.last == null;
+      const miss = isMiss(q);
       const c = miss ? "miss" : cls(q.change_pct);
-      const subline = (sub || q.id || "") + (q.time ? " · " + q.time : "");
+      const bits = [sub || q.id || ""];
+      if (q.contract_label) bits.push(q.contract_label);
+      if (q.time && !q.overnight && !q.time_label) bits.push(q.time);
+      const subline = bits.filter(Boolean).join(" · ");
       return '<div class="row"><div><div class="name">' + (q.name || q.id) + " " + tags(q) +
-        '</div><div class="code">' + subline + '</div></div><div class="px ' + c + '">' +
-        (miss ? MISSING : fmt(q.last)) + '</div><div class="rc chg ' + c + '">' +
-        (miss ? MISSING : (pct(q.change_pct) || "0.00%")) + "</div></div>";
+        '</div><div class="code">' + subline + "</div>" + whenLine(q) +
+        '</div><div class="px ' + c + '">' + valueText(q, miss) +
+        '</div><div class="rc chg ' + c + '">' +
+        (miss ? MISSING : (chgText(q, miss) || "0.00%")) + "</div></div>";
     }
     function render(d) {
       document.getElementById("meta").innerHTML =
@@ -167,7 +234,8 @@
       document.getElementById("indices").innerHTML = (d.indices || []).map(card).join("");
       document.getElementById("watch_cn").innerHTML = (d.watch_cn || []).map(q => row(q, q.id)).join("");
       document.getElementById("watch_us").innerHTML = (d.watch_us || []).map(q => row(q, q.id)).join("");
-      document.getElementById("macro").innerHTML = (d.macro || []).map(q => row(q, q.time || q.id)).join("");
+      document.getElementById("hbm").innerHTML = (d.hbm || []).map(q => row(q, q.id + ".KS")).join("");
+      document.getElementById("macro").innerHTML = (d.macro || []).map(q => row(q, q.id)).join("");
       document.getElementById("markets").innerHTML = (d.markets || []).map(m => {
         const on = m.status === "open" || m.open === true;
         return "<span>" + m.name + ' <b class="' + (on ? "on" : "") + '">' +

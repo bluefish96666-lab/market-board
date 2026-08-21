@@ -79,6 +79,33 @@ def us_cash_open(now: datetime) -> bool:
     return _in_windows(local, [(time(9, 30), time(16, 0))])
 
 
+def us_premarket(now: datetime) -> bool:
+    """US equity premarket: 04:00–09:30 ET weekdays."""
+    local = now.astimezone(ET)
+    if not _weekday(local):
+        return False
+    return _in_windows(local, [(time(4, 0), time(9, 30))])
+
+
+def us_afterhours(now: datetime) -> bool:
+    """US equity after-hours: 16:00–20:00 ET weekdays."""
+    local = now.astimezone(ET)
+    if not _weekday(local):
+        return False
+    return _in_windows(local, [(time(16, 0), time(20, 0))])
+
+
+def us_equity_session(now: datetime) -> str:
+    """open | premarket | afterhours | closed for US listed stocks."""
+    if us_cash_open(now):
+        return "open"
+    if us_premarket(now):
+        return "premarket"
+    if us_afterhours(now):
+        return "afterhours"
+    return "closed"
+
+
 def us_futures_open(now: datetime) -> bool:
     """CME ES/NQ: Sun 18:00 ET – Fri 17:00 ET, daily halt 17:00–18:00 ET."""
     local = now.astimezone(ET)
