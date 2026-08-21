@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>行情看板</title>
+  <style>
+    :root {
+      --bg: #12110e;
+      --bg-2: #1b1a16;
+      --line: #2c2a24;
+      --ink: #ebe6d8;
+      --mute: #8d8776;
+      --red: #e85d4c;
+      --green: #3d9a6e;
+      --gold: #d4a24a;
+      --paper: #cfc6ae;
+      --alert: #c94a3a;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Songti SC", "Source Han Serif SC", "Noto Serif SC", "PingFang SC", "Noto Sans SC", serif;
+    }
+    body { min-height: 100vh; padding: 24px 28px 36px; }
+    header {
+      display: flex; justify-content: space-between; align-items: flex-end; gap: 24px;
+      border-bottom: 1px solid var(--line); padding-bottom: 16px;
+    }
+    .brand { font-size: 28px; letter-spacing: 0.14em; font-weight: 600; }
+    .brand span { color: var(--gold); }
+    .meta {
+      text-align: right; color: var(--mute); font-size: 13px;
+      font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Noto Sans Mono", Consolas, monospace;
+    }
+    h2 {
+      margin: 22px 0 10px; font-size: 13px; letter-spacing: 0.22em;
+      font-weight: 600; color: var(--paper);
+    }
+    .indices {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+      gap: 10px;
+    }
+    .idx {
+      background: var(--bg-2); border: 1px solid var(--line); padding: 12px 14px;
+    }
+    .n {
+      color: var(--mute); font-size: 12px; letter-spacing: 0.08em;
+      display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+    }
+    .v {
+      font-family: ui-monospace, "SF Mono", Consolas, monospace;
+      font-size: 20px; margin-top: 6px;
+    }
+    .chg {
+      font-family: ui-monospace, "SF Mono", Consolas, monospace;
+      font-size: 13px; margin-top: 2px;
+    }
+    .up { color: var(--red); }
+    .down { color: var(--green); }
+    .flat { color: var(--paper); }
+    .miss { color: var(--mute); }
+    .tag {
+      font-size: 11px; letter-spacing: 0.06em; border: 1px solid var(--line);
+      padding: 0 5px; color: var(--gold);
+      font-family: ui-monospace, Consolas, monospace; white-space: nowrap;
+    }
+    .tag.alert { color: var(--alert); border-color: #5a2e28; }
+    .tag.mute { color: var(--mute); }
+    .cols { display: grid; grid-template-columns: 1.25fr 0.85fr 0.9fr; gap: 14px; }
+    section { background: var(--bg-2); border: 1px solid var(--line); min-height: 280px; }
+    section h2 { margin: 0; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    .row {
+      display: grid; grid-template-columns: 1fr 96px 78px; gap: 8px;
+      padding: 10px 14px; border-bottom: 1px solid #24221c; align-items: start;
+    }
+    .row:last-child { border-bottom: none; }
+    .name { font-size: 16px; }
+    .code {
+      color: var(--mute); font-size: 12px;
+      font-family: ui-monospace, Consolas, monospace; margin-top: 2px;
+    }
+    .px, .rc { text-align: right; font-family: ui-monospace, Consolas, monospace; }
+    .px { font-size: 16px; padding-top: 2px; }
+    footer {
+      margin-top: 22px; color: var(--mute); font-size: 12px;
+      display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      border-top: 1px solid var(--line); padding-top: 14px;
+    }
+    .mkts { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+    .mkts b { font-weight: 600; color: var(--paper); }
+    .mkts .on { color: var(--gold); }
+    @media (max-width: 980px) {
+      .cols { grid-template-columns: 1fr; }
+      header { flex-direction: column; align-items: flex-start; }
+      .meta { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">行情<span>看板</span></div>
+    <div class="meta" id="meta">载入中…</div>
+  </header>
+  <h2>指数</h2>
+  <div class="indices" id="indices"></div>
+  <div class="cols" style="margin-top:8px">
+    <section><h2>A 股观察池</h2><div id="watch_cn"></div></section>
+    <section><h2>美股 AI</h2><div id="watch_us"></div></section>
+    <section><h2>宏观</h2><div id="macro"></div></section>
+  </div>
+  <footer>
+    <div class="mkts" id="markets"></div>
+    <div>公开行情整理，不是投资建议。</div>
+  </footer>
+  <script>
+    const MISSING = "未取到";
+    const cls = (n) => {
+      if (n == null || Number.isNaN(Number(n))) return "miss";
+      if (n > 0) return "up";
+      if (n < 0) return "down";
+      return "flat";
+    };
+    const pct = (n) => {
+      if (n == null || Number.isNaN(Number(n))) return "";
+      return (n > 0 ? "+" : "") + Number(n).toFixed(2) + "%";
+    };
+    const fmt = (n) => {
+      if (n == null || Number.isNaN(Number(n))) return MISSING;
+      const x = Number(n);
+      const d = Math.abs(x) >= 1000 ? 2 : 2;
+      return x.toLocaleString("zh-CN", { minimumFractionDigits: d, maximumFractionDigits: d });
+    };
+    function tags(q) {
+      const bits = [];
+      const flag = q.flag || q.tag;
+      if (flag) {
+        const alert = flag === "警报";
+        bits.push('<span class="tag' + (alert ? " alert" : "") + '">' + flag + "</span>");
+      }
+      if (q.session === "closed" && q.last != null) bits.push('<span class="tag mute">休市</span>');
+      if (q.stale) bits.push('<span class="tag mute">缓存</span>');
+      return bits.join(" ");
+    }
+    function card(q) {
+      const miss = q.error || q.last == null;
+      const c = miss ? "miss" : cls(q.change_pct);
+      return '<div class="idx"><div class="n"><span>' + (q.name || q.id) + "</span>" + tags(q) +
+        '</div><div class="v ' + c + '">' + (miss ? MISSING : fmt(q.last)) +
+        '</div><div class="chg ' + c + '">' + (miss ? "" : pct(q.change_pct)) + "</div></div>";
+    }
+    function row(q, sub) {
+      const miss = q.error || q.last == null;
+      const c = miss ? "miss" : cls(q.change_pct);
+      const subline = (sub || q.id || "") + (q.time ? " · " + q.time : "");
+      return '<div class="row"><div><div class="name">' + (q.name || q.id) + " " + tags(q) +
+        '</div><div class="code">' + subline + '</div></div><div class="px ' + c + '">' +
+        (miss ? MISSING : fmt(q.last)) + '</div><div class="rc chg ' + c + '">' +
+        (miss ? MISSING : (pct(q.change_pct) || "0.00%")) + "</div></div>";
+    }
+    function render(d) {
+      document.getElementById("meta").innerHTML =
+        (d.as_of || "") + " 上海<br>每 15 秒自动刷新 · 取不到显示「未取到」";
+      document.getElementById("indices").innerHTML = (d.indices || []).map(card).join("");
+      document.getElementById("watch_cn").innerHTML = (d.watch_cn || []).map(q => row(q, q.id)).join("");
+      document.getElementById("watch_us").innerHTML = (d.watch_us || []).map(q => row(q, q.id)).join("");
+      document.getElementById("macro").innerHTML = (d.macro || []).map(q => row(q, q.time || q.id)).join("");
+      document.getElementById("markets").innerHTML = (d.markets || []).map(m => {
+        const on = m.status === "open" || m.open === true;
+        return "<span>" + m.name + ' <b class="' + (on ? "on" : "") + '">' +
+          (on ? "开市" : "休市") + "</b></span>";
+      }).join("");
+    }
+    async function load() {
+      try {
+        const r = await fetch("/api/board", { cache: "no-store" });
+        if (!r.ok) throw new Error("bad");
+        render(await r.json());
+      } catch (e) {
+        document.getElementById("meta").textContent = "未取到";
+      }
+    }
+    load();
+    setInterval(load, 15000);
+  </script>
+</body>
+</html>
