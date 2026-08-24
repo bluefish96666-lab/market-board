@@ -22,8 +22,14 @@ EM_URLS = [
     "https://push2delay.eastmoney.com/api/qt/ulist.np/get",
     "https://push2.eastmoney.com/api/qt/ulist.np/get",
 ]
+EM_CLIST_URLS = [
+    "https://push2delay.eastmoney.com/api/qt/clist/get",
+    "https://push2.eastmoney.com/api/qt/clist/get",
+]
 SINA_URL = "https://hq.sinajs.cn/list="
+SINA_ZHIBO_URL = "https://zhibo.sina.com.cn/api/zhibo/feed"
 FUT_LIST_URL = "https://futsseapi.eastmoney.com/list/{board}"
+_HTML_TAG = re.compile(r"<[^>]+>")
 EM_FIELDS = "f12,f13,f14,f2,f3,f4,f6,f18,f86,f104,f105,f106"
 EM_HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; market-board/0.1)",
@@ -182,9 +188,15 @@ MACRO = [
 CN_TURNOVER = Spec("CN_TURNOVER", "两市成交额", "indices", "cn", extra={"kind": "amount"})
 CN_AD = Spec("CN_AD", "涨跌家数", "indices", "cn", extra={"kind": "breadth"})
 
+# Extra yield points for the curve strip only. 10Y/30Y stay in MACRO (required panel).
+YIELD_EXTRA = [
+    Spec("US2Y", "美债2年", "yields", "us_cash", "171.US2Y", None, extra={"yield": True}),
+    Spec("US5Y", "美债5年", "yields", "us_cash", "171.US5Y", None, extra={"yield": True}),
+]
+
 
 def all_specs() -> list[Spec]:
-    return [*INDICES_FIXED, *US_CASH, *US_FUT, *A_SHARES, *US_AI, *HBM, *MACRO]
+    return [*INDICES_FIXED, *US_CASH, *US_FUT, *A_SHARES, *US_AI, *HBM, *MACRO, *YIELD_EXTRA]
 
 
 INDEX_IDS = [
@@ -209,6 +221,9 @@ WATCH_CN_IDS = [s.id for s in A_SHARES]
 WATCH_US_IDS = [s.id for s in US_AI]
 HBM_IDS = [s.id for s in HBM]
 MACRO_IDS = [s.id for s in MACRO]
+YIELD_CURVE_IDS = ["US2Y", "US5Y", "US10Y", "US30Y"]
+COMMODITY_IDS = ["GOLD", "WTI", "BRENT"]
+YIELD_EXTRA_IDS = [s.id for s in YIELD_EXTRA]
 
 
 def _num(v: Any) -> float | None:
@@ -654,6 +669,114 @@ def parse_fut_board(payload: dict, prefix: str) -> str | None:
     return pick_front_month([i for i in items if isinstance(i, dict)], prefix)
 
 
+def empty_strip(*, kind: str = "list") -> dict:
+    if kind == "flow":
+        return {"error": ERROR_TEXT, "source": None, "in": [], "out": []}
+    if kind == "sectors":
+        return {"error": ERROR_TEXT, "source": None, "up": [], "down": []}
+    return {"error": ERROR_TEXT, "source": None, "items": []}
+
+
+def parse_sina_zhibo(payload: dict, *, limit: int = 12) -> dict:
+    """Sina 7x24 zhibo feed. Titles only — never invent a headline."""
+    feed = (((payload or {}).get("result") or {}).get("data") or {}).get("feed") or {}
+    rows = feed.get("list") or []
+    items: list[dict] = []
+    if not isinstance(rows, list):
+        return empty_strip()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        title = _HTML_TAG.sub("", str(row.get("rich_text") or row.get("title") or "")).strip()
+        if not title:
+            continue
+        items.append(
+            {
+                "title": title,
+                "time": str(row.get("create_time") or "").strip() or None,
+            }
+        )
+        if len(items) >= limit:
+            break
+    if not items:
+        return empty_strip()
+    return {"error": None, "source": "sina", "items": items}
+
+
+def parse_eastmoney_clist(payload: dict) -> list[dict]:
+    diff = ((payload or {}).get("data") or {}).get("diff") or []
+    if isinstance(diff, dict):
+        diff = list(diff.values())
+    out: list[dict] = []
+    if not isinstance(diff, list):
+        return out
+    for row in diff:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("f14") or "").strip()
+        if not name:
+            continue
+        out.append(
+            {
+                "id": str(row.get("f12") or "").strip() or None,
+                "name": name,
+                "last": _num(row.get("f2")),
+                "change_pct": _num(row.get("f3")),
+                "flow": _num(row.get("f62")),
+            }
+        )
+    return out
+
+
+def sector_change_strip(rows: list[dict], *, limit: int = 6) -> dict:
+    ranked = [r for r in rows if r.get("change_pct") is not None]
+    if not ranked:
+        return empty_strip(kind="sectors")
+    ranked.sort(key=lambda r: r["change_pct"], reverse=True)
+    up = [{"name": r["name"], "change_pct": r["change_pct"]} for r in ranked[:limit]]
+    down = [{"name": r["name"], "change_pct": r["change_pct"]} for r in ranked[-limit:][::-1]]
+    return {"error": None, "source": "eastmoney", "up": up, "down": down}
+
+
+def sector_flow_strip(rows: list[dict], *, limit: int = 4) -> dict:
+    ranked = [r for r in rows if r.get("flow") is not None]
+    if not ranked:
+        return empty_strip(kind="flow")
+    ranked.sort(key=lambda r: r["flow"], reverse=True)
+    inflow = [
+        {"name": r["name"], "change_pct": r.get("change_pct"), "flow": r["flow"]}
+        for r in ranked[:limit]
+    ]
+    outflow = [
+        {"name": r["name"], "change_pct": r.get("change_pct"), "flow": r["flow"]}
+        for r in ranked[-limit:][::-1]
+    ]
+    return {"error": None, "source": "eastmoney", "in": inflow, "out": outflow}
+
+
+def yield_spread(ten: dict | None, two: dict | None) -> dict:
+    """10Y minus 2Y in percentage points. Missing leg → 未取到, never invent."""
+    spec = Spec("US10Y_US2Y", "10Y-2Y", "yields", "us_cash", extra={"yield": True})
+    t_last = (ten or {}).get("last")
+    y_last = (two or {}).get("last")
+    if t_last is None or y_last is None:
+        return empty_quote(spec)
+    q = empty_quote(spec)
+    q["error"] = None
+    q["last"] = round(float(t_last) - float(y_last), 3)
+    q["change_pct"] = None
+    q["unit"] = "百分点"
+    q["source"] = ten.get("source") or two.get("source")
+    q["quote_kind"] = ten.get("quote_kind") or two.get("quote_kind")
+    q["quote_kind_label"] = ten.get("quote_kind_label") or two.get("quote_kind_label")
+    if ten.get("time"):
+        q["time"] = ten.get("time")
+    if ten.get("time_label"):
+        q["time_label"] = ten.get("time_label")
+    q["session"] = ten.get("session") or "closed"
+    return q
+
+
 async def _get_json(client: httpx.AsyncClient, url: str, headers: dict, params: dict | None = None) -> dict | None:
     try:
         r = await client.get(url, headers=headers, params=params)
@@ -719,6 +842,46 @@ async def fetch_yields_daily(client: httpx.AsyncClient) -> dict[str, dict]:
         return parse_datacenter_yields(payload)
     except Exception:
         return {}
+
+
+async def fetch_headlines(client: httpx.AsyncClient) -> dict:
+    payload = await _get_json(
+        client,
+        SINA_ZHIBO_URL,
+        SINA_HEADERS,
+        {"zhibo_id": "152", "page": "1", "page_size": "12", "tag_id": "0", "dire": "f"},
+    )
+    if not payload:
+        return empty_strip()
+    try:
+        return parse_sina_zhibo(payload)
+    except Exception:
+        return empty_strip()
+
+
+async def fetch_sector_rows(client: httpx.AsyncClient) -> list[dict]:
+    params = {
+        "pn": "1",
+        "pz": "80",
+        "po": "1",
+        "np": "1",
+        "fltt": "2",
+        "invt": "2",
+        "fid": "f3",
+        "fs": "m:90+t:2",
+        "fields": "f12,f14,f2,f3,f62",
+    }
+    for url in EM_CLIST_URLS:
+        payload = await _get_json(client, url, EM_HEADERS, params)
+        if not payload:
+            continue
+        try:
+            rows = parse_eastmoney_clist(payload)
+        except Exception:
+            continue
+        if rows:
+            return rows
+    return []
 
 
 async def fetch_fut_months(client: httpx.AsyncClient) -> dict[str, str]:
@@ -880,7 +1043,7 @@ def _cn_ad(em: dict, now: datetime) -> dict:
     return q
 
 
-async def _load_raw(client: httpx.AsyncClient) -> tuple[dict, dict, dict, dict]:
+async def _load_raw(client: httpx.AsyncClient) -> tuple[dict, dict, dict, dict, dict, list]:
     specs = all_specs()
     secids = [s.em_secid for s in specs if s.em_secid]
     for extra in _STATS_SECIDS:
@@ -890,13 +1053,15 @@ async def _load_raw(client: httpx.AsyncClient) -> tuple[dict, dict, dict, dict]:
     if "106.TSM" not in secids:
         secids.append("105.TSM")
     codes = [s.sina_code for s in specs if s.sina_code]
-    em, sina, daily, months = await asyncio.gather(
+    em, sina, daily, months, headlines, sector_rows = await asyncio.gather(
         fetch_eastmoney(client, secids),
         fetch_sina(client, codes),
         fetch_yields_daily(client),
         fetch_fut_months(client),
+        fetch_headlines(client),
+        fetch_sector_rows(client),
     )
-    return em, sina, daily, months
+    return em, sina, daily, months, headlines, sector_rows
 
 
 def _assemble(
@@ -905,6 +1070,8 @@ def _assemble(
     daily: dict,
     now: datetime,
     months: dict[str, str] | None = None,
+    headlines: dict | None = None,
+    sector_rows: list[dict] | None = None,
 ) -> dict:
     months = months or {}
 
@@ -923,6 +1090,15 @@ def _assemble(
     us_ai = [one(s) for s in US_AI]
     hbm = [one(s) for s in HBM]
     macro = [one(s) for s in MACRO]
+    extra_yields = [one(s) for s in YIELD_EXTRA]
+    by_id = {q["id"]: q for q in (*macro, *extra_yields)}
+    yields = [by_id[i] for i in YIELD_CURVE_IDS if i in by_id]
+    commodities = [by_id[i] for i in COMMODITY_IDS if i in by_id]
+    spread = yield_spread(by_id.get("US10Y"), by_id.get("US2Y"))
+    news = headlines if isinstance(headlines, dict) else empty_strip()
+    rows = sector_rows if isinstance(sector_rows, list) else []
+    sectors = sector_change_strip(rows)
+    flows = sector_flow_strip(rows)
     return {
         "as_of": now.astimezone(SH).strftime("%Y-%m-%d %H:%M:%S"),
         "timezone": "Asia/Shanghai",
@@ -934,12 +1110,19 @@ def _assemble(
             "us_ai": us_ai,
             "hbm": hbm,
             "macro": macro,
+            "yields": yields,
         },
         "indices": indices,
         "watch_cn": a_shares,
         "watch_us": us_ai,
         "hbm": hbm,
         "macro": macro,
+        "yields": yields,
+        "commodities": commodities,
+        "yield_spread": spread,
+        "headlines": news,
+        "sectors": sectors,
+        "sector_flow": flows,
     }
 
 
@@ -958,8 +1141,8 @@ async def build_board(
     if own:
         client = httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True)
     try:
-        em, sina, daily, months = await _load_raw(client)
-        data = _assemble(em, sina, daily, now, months)
+        em, sina, daily, months, headlines, sector_rows = await _load_raw(client)
+        data = _assemble(em, sina, daily, now, months, headlines, sector_rows)
     finally:
         if own:
             await client.aclose()

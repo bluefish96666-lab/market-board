@@ -27,6 +27,12 @@ def test_root_is_html():
     assert "公开行情整理，不是投资建议" in r.text
     assert "盘前" in r.text
     assert "HBM" in r.text
+    assert "快讯" in r.text
+    assert "宏观 · 收益率" in r.text
+    assert "板块" in r.text
+    assert "行业涨跌" in r.text
+    assert "板块资金" in r.text
+    assert "商品" in r.text
 
 
 def test_api_board_200_and_required_ids():
@@ -92,7 +98,25 @@ def test_api_board_200_and_required_ids():
         r = client.get("/api/board")
     assert r.status_code == 200
     data = r.json()
-    assert set(data.keys()) >= {"as_of", "markets", "indices", "watch_cn", "watch_us", "macro", "hbm"}
+    assert set(data.keys()) >= {
+        "as_of",
+        "markets",
+        "indices",
+        "watch_cn",
+        "watch_us",
+        "macro",
+        "hbm",
+        "yields",
+        "commodities",
+        "yield_spread",
+        "headlines",
+        "sectors",
+        "sector_flow",
+    }
+    assert {q["id"] for q in data["yields"]} >= {"US2Y", "US5Y", "US10Y", "US30Y"}
+    assert {q["id"] for q in data["commodities"]} >= {"GOLD", "WTI", "BRENT"}
+    assert data["headlines"]["error"] == "未取到"
+    assert data["sector_flow"]["error"] == "未取到"
     idx = {q["id"] for q in data["indices"]}
     for i in INDEX_IDS:
         assert i in idx, i
